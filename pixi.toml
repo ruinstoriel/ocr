@@ -1,0 +1,22 @@
+[workspace]
+authors = ["toriel"]
+channels = ["conda-forge"]
+name = "ocr"
+platforms = ["win-64", "linux-64"]
+version = "0.1.0"
+
+[tasks]
+ocr = { cmd = "python -m rapid_ocr", env = { PYTHONPATH = "src" } }
+serve = { cmd = "uvicorn rapid_ocr.http_api:app --host 127.0.0.1 --port 8000", env = { PYTHONPATH = "src" } }
+serve-container = { cmd = "uvicorn rapid_ocr.http_api:app --host 0.0.0.0 --port 8000", env = { PYTHONPATH = "src" } }
+
+[dependencies]
+python = "3.12.*"
+
+[pypi-dependencies]
+onnxruntime = ">=1.20,<2"
+rapidocr-onnxruntime = ">=1.4.4,<2"
+fastapi = ">=0.115,<1"
+python-multipart = ">=0.0.9,<1"
+uvicorn = ">=0.30,<1"
+nc-py-api = ">=0.31,<0.32"

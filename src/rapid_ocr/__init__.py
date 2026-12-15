@@ -1,0 +1,1 @@
+"""RapidOCR command-line application."""
