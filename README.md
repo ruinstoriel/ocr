@@ -1,6 +1,6 @@
 # RapidOCR + ONNX Runtime
 
-基于 RapidOCR 和 ONNX Runtime 的轻量级图片文字识别项目，使用 Pixi 管理 Python 3.12 环境。
+基于 RapidOCR PP-OCRv6 和 ONNX Runtime 的图片文字识别项目，使用 Pixi 管理 Python 3.12 环境。
 
 ## 安装
 
@@ -28,7 +28,8 @@ pixi run ocr -- .\path\to\image.png --json
 pixi run ocr -- .\path\to\image.png --save-preprocessed .\preprocessed.png
 ```
 
-程序会根据相邻的 OCR 文字框定位文字区域，不要求对话框固定在画面顶部。
+程序会先用边缘和亮暗像素分布定位带边框的对话框，不再先运行 OCR 找框；找不到时尝试按文字像素裁剪，最后回退到整图识别。
+平均置信度低于 0.9 时，会额外尝试放大、二值化后复识别；若标点存在歧义，还会用另一种缩放结果辅助判断。低清图片可能因此增加耗时。
 
 查看参数说明：
 
@@ -36,7 +37,7 @@ pixi run ocr -- .\path\to\image.png --save-preprocessed .\preprocessed.png
 pixi run ocr -- --help
 ```
 
-当前配置使用 ONNX Runtime CPU 执行提供商。
+当前使用 PP-OCRv6 medium 检测与识别模型，通过 ONNX Runtime 在 CPU 上执行；首次运行会下载约 132 MB 的模型文件。
 
 ## HTTP API
 
@@ -97,7 +98,7 @@ curl.exe -X POST http://127.0.0.1:8000/ocr/analyze `
 
 `LLAMACPP_BASE_URL` 和 `LLAMACPP_MODEL` 必须配置，没有内置服务地址或模型默认值。`LLAMACPP_API_KEY` 仅在服务需要鉴权时配置；请求超时默认为 300 秒，也可通过 `LLAMACPP_TIMEOUT_SECONDS` 调整。服务不可连接或返回无效分析时，接口返回 `502`，不会静默跳过分析。
 
-所有 OCR 行会合并为同一段对话，一次请求中结合上下文翻译，并按行返回分析。每行首个空白分隔词会强制作为说话人标签，例如 `Mother! It's about time!` 中的 `Mother!`；发送给模型前会先将标签与正文分开，标签只作上下文，分析后恢复到原文，译文和句式分析只针对正文。
+所有 OCR 行会合并为同一段对话，一次请求中结合上下文翻译，并按行返回分析。OCR 文本会完整保留，不会把行首词语解析为说话人标签。
 
 ### 发送分析结果到 Nextcloud Talk
 

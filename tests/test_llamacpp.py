@@ -2,36 +2,24 @@ import json
 import unittest
 from unittest.mock import patch
 
-from rapid_ocr.llamacpp import LlamaCppClient, _speaker_parts
+from rapid_ocr.llamacpp import LlamaCppClient
 
 
-class LlamaCppSpeakerPrefixTests(unittest.TestCase):
-    def test_first_word_is_speaker_even_when_followed_by_exclamation_mark(self) -> None:
-        self.assertEqual(
-            _speaker_parts("Mother! It's about time!"),
-            ("Mother!", "It's about time!"),
-        )
-        self.assertEqual(
-            _speaker_parts("mother: I am tired."),
-            ("mother:", "I am tired."),
-        )
-        self.assertIsNone(_speaker_parts("Mother!"))
-
+class LlamaCppAnalysisTests(unittest.TestCase):
     def test_analyzes_combined_dialogue_in_one_request(self) -> None:
         original_lines = ["Mother! It's about time!", "Alice: I found it."]
-        body_lines = ["It's about time!", "I found it."]
         analysis = {
             "translation": "总算到了！我找到它了。",
             "sentences": [
                 {
-                    "original": body_lines[0],
+                    "original": original_lines[0],
                     "translation": "总算到了！",
                     "words": [],
                     "phrases": [],
                     "grammar": [],
                 },
                 {
-                    "original": body_lines[1],
+                    "original": original_lines[1],
                     "translation": "我找到它了。",
                     "words": [],
                     "phrases": [],
@@ -59,7 +47,10 @@ class LlamaCppSpeakerPrefixTests(unittest.TestCase):
                 }
                 return json.dumps(body, ensure_ascii=False).encode("utf-8")
 
-        client = LlamaCppClient()
+        with patch.dict(
+            "os.environ", {"LLAMACPP_BASE_URL": "http://localhost/v1"}
+        ):
+            client = LlamaCppClient()
         with patch(
             "rapid_ocr.llamacpp.urlopen", return_value=FakeResponse()
         ) as urlopen:
@@ -71,14 +62,15 @@ class LlamaCppSpeakerPrefixTests(unittest.TestCase):
         user_prompt = request_body["messages"][1]["content"]
         self.assertEqual(urlopen.call_count, 1)
         self.assertIn("结合上下文统一理解和翻译", system_prompt)
-        self.assertIn("说话人标签（仅作上下文，不翻译）", user_prompt)
-        self.assertIn("1. It's about time!\n2. I found it.", user_prompt)
+        self.assertNotIn("说话人标签", system_prompt + user_prompt)
+        self.assertIn(
+            "1. Mother! It's about time!\n2. Alice: I found it.", user_prompt
+        )
         self.assertEqual(
             [sentence["original"] for sentence in result["sentences"]],
             original_lines,
         )
         self.assertEqual(result["translation"], "总算到了！我找到它了。")
-        self.assertNotIn("妈妈", result["translation"])
 
 
 if __name__ == "__main__":

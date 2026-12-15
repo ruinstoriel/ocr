@@ -3,10 +3,10 @@ from threading import Lock
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from rapidocr_onnxruntime import RapidOCR
+from rapidocr import RapidOCR
 from starlette.concurrency import run_in_threadpool
 
-from .cli import recognize_image
+from .cli import create_ocr, recognize_image
 from .llamacpp import LlamaCppClient, LlamaCppError
 from .nextcloud_talk import (
     NextcloudTalkConfig,
@@ -21,7 +21,7 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 def create_app() -> FastAPI:
     app = FastAPI(title="RapidOCR API", version="0.1.0")
-    ocr = RapidOCR()
+    ocr = create_ocr()
     llama = LlamaCppClient()
     ocr_lock = Lock()
 

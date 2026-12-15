@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -75,13 +74,6 @@ class LlamaCppError(RuntimeError):
     pass
 
 
-def _speaker_parts(text: str) -> tuple[str, str] | None:
-    match = re.match(r"^\s*(\S+)\s+(.+?)\s*$", text)
-    if match is None:
-        return None
-    return match.group(1), match.group(2)
-
-
 class LlamaCppClient:
     def __init__(self) -> None:
         self.base_url = os.getenv(
@@ -92,45 +84,24 @@ class LlamaCppClient:
         self.timeout = float(os.getenv("LLAMACPP_TIMEOUT_SECONDS", "300"))
 
     def analyze(self, texts: list[str], target_language: str) -> dict[str, object]:
-        speaker_parts = [_speaker_parts(text) for text in texts]
-        bodies = [
-            parts[1] if parts is not None else text
-            for text, parts in zip(texts, speaker_parts)
-        ]
-        speakers = [
-            parts[0] if parts is not None else None for parts in speaker_parts
-        ]
-        if not bodies:
+        if not texts:
             return {
                 "target_language": target_language,
                 "translation": "",
                 "sentences": [],
             }
-        return self._analyze_texts(bodies, speakers, target_language)
+        return self._analyze_texts(texts, target_language)
 
     def _analyze_texts(
         self,
-        bodies: list[str],
-        speakers: list[str | None],
+        texts: list[str],
         target_language: str,
     ) -> dict[str, object]:
-        context_lines = []
-        for index, (speaker, body) in enumerate(zip(speakers, bodies), start=1):
-            speaker_prefix = f"说话人：{speaker}；" if speaker is not None else ""
-            context_lines.append(f"{index}. {speaker_prefix}正文：{body}")
-        context = "\n".join(context_lines)
-        speaker_context = "\n".join(
-            f"{index}. {speaker}"
-            for index, speaker in enumerate(speakers, start=1)
-            if speaker is not None
-        )
-        speaker_context_section = (
-            f"说话人标签（仅作上下文，不翻译）：\n{speaker_context}\n"
-            if speaker_context
-            else ""
+        context = "\n".join(
+            f"{index}. {text}" for index, text in enumerate(texts, start=1)
         )
         analysis_text = "\n".join(
-            f"{index}. {body}" for index, body in enumerate(bodies, start=1)
+            f"{index}. {text}" for index, text in enumerate(texts, start=1)
         )
         request_body = {
             "model": self.model,
@@ -157,18 +128,16 @@ class LlamaCppClient:
                         '"grammar":[{"pattern":"句式/语法结构","explanation":"结构解析"}]}]}。'
                         "将全部 OCR 正文视为同一段连续对话，结合上下文统一理解和翻译，"
                         "不要把各行当作互不相关的句子。"
-                        "sentences 数组必须按输入顺序对每条 OCR 正文恰好返回一项，"
-                        "不得拆分或合并行；每项 original 必须与对应正文完整一致。"
-                        "translation 是整段连贯自然的译文，不加序号、不包含说话人标签。"
+                        "sentences 数组必须按输入顺序对每条 OCR 文本恰好返回一项，"
+                        "不得拆分或合并行；每项 original 必须与对应文本完整一致。"
+                        "translation 是整段连贯自然的译文，不加序号。"
                         "每条只列最多 5 个有学习价值的关键词，跳过普通功能词；"
                         "不要把标点符号当作单词；并列出相关固定短语和句式解析。"
                         "翻译优先依据整句语义，固定搭配和习语不要逐词直译。"
                         "例如“It's about time!”通常表达“总算到了/早该如此”的语气，"
                         "应按上下文选译，避免“该不会是时候了”这类生硬译法。"
                         "忠实于原文，不确定的 OCR 内容应标明不确定，不要臆造缺失文本。"
-                        "说话人标签已从待分析正文中剥离，只作为上下文提供。"
-                        "不得将说话人标签补入 original、translation 或每句译文；"
-                        "words、phrases 和 grammar 只分析提供的正文。"
+                        "words、phrases 和 grammar 只分析提供的 OCR 文本。"
                     ),
                 },
                 {
@@ -176,8 +145,7 @@ class LlamaCppClient:
                     "content": (
                         f"目标语言：{target_language}\n"
                         f"全部 OCR 上下文（仅供理解）：\n{context}\n"
-                        f"{speaker_context_section}"
-                        "以下正文按 OCR 顺序排列，行号仅用于对应，不属于正文：\n"
+                        "以下 OCR 文本按顺序排列，行号仅用于对应，不属于文本：\n"
                         f"{analysis_text}\n/no_think"
                     ),
                 },
@@ -249,17 +217,15 @@ class LlamaCppClient:
                 if character.isalnum()
             )
 
-        if len(sentences) != len(bodies):
+        if len(sentences) != len(texts):
             raise LlamaCppError(
                 "llama.cpp must return one sentence analysis per OCR line"
             )
-        for index, (sentence, body, speaker) in enumerate(
-            zip(sentences, bodies, speakers), start=1
+        for index, (sentence, text) in enumerate(
+            zip(sentences, texts), start=1
         ):
-            if normalize_original(sentence["original"]) != normalize_original(body):
+            if normalize_original(sentence["original"]) != normalize_original(text):
                 raise LlamaCppError(
                     f"llama.cpp analysis for OCR line {index} omits or changes text"
                 )
-            if speaker is not None:
-                sentence["original"] = f"{speaker} {sentence['original']}"
         return analysis

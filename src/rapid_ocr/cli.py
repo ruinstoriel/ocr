@@ -5,100 +5,25 @@ from typing import Sequence
 
 import cv2
 import numpy as np
-from rapidocr_onnxruntime import RapidOCR
+from rapidocr import ModelType, OCRVersion, RapidOCR
+from rapidocr.utils.output import RapidOCROutput
 
 
-def _detection_bounds(detection: list) -> tuple[float, float, float, float] | None:
-    points = detection[0]
-    if not points:
-        return None
-    xs = [point[0] for point in points]
-    ys = [point[1] for point in points]
-    return min(xs), min(ys), max(xs), max(ys)
-
-
-def _boxes_are_near(
-    first: tuple[float, float, float, float],
-    second: tuple[float, float, float, float],
-) -> bool:
-    x0, y0, x1, y1 = first
-    other_x0, other_y0, other_x1, other_y1 = second
-    first_height = max(1.0, y1 - y0)
-    second_height = max(1.0, other_y1 - other_y0)
-    horizontal_overlap = max(0.0, min(x1, other_x1) - max(x0, other_x0))
-    vertical_overlap = max(0.0, min(y1, other_y1) - max(y0, other_y0))
-    horizontal_gap = max(0.0, max(x0, other_x0) - min(x1, other_x1))
-    vertical_gap = max(0.0, max(y0, other_y0) - min(y1, other_y1))
-
-    same_line = (
-        vertical_overlap >= 0.3 * min(first_height, second_height)
-        and horizontal_gap <= 2 * max(first_height, second_height)
+def create_ocr() -> RapidOCR:
+    return RapidOCR(
+        params={
+            "Det.ocr_version": OCRVersion.PPOCRV6,
+            "Det.model_type": ModelType.MEDIUM,
+            "Rec.ocr_version": OCRVersion.PPOCRV6,
+            "Rec.model_type": ModelType.MEDIUM,
+        }
     )
-    adjacent_lines = (
-        vertical_gap <= 2 * max(first_height, second_height)
-        and horizontal_overlap >= 0.2 * min(x1 - x0, other_x1 - other_x0)
-    )
-    return same_line or adjacent_lines
 
 
-def _find_text_cluster(
-    detections: list,
-) -> tuple[tuple[int, int, int, int], float] | None:
-    entries = [
-        (detection, bounds)
-        for detection in detections
-        if (bounds := _detection_bounds(detection)) is not None
-    ]
-    remaining = set(range(len(entries)))
-    clusters: list[list[int]] = []
-    while remaining:
-        cluster = [remaining.pop()]
-        stack = cluster.copy()
-        while stack:
-            current = stack.pop()
-            neighbors = [
-                index
-                for index in remaining
-                if _boxes_are_near(entries[current][1], entries[index][1])
-            ]
-            for index in neighbors:
-                remaining.remove(index)
-                cluster.append(index)
-                stack.append(index)
-        if len(cluster) >= 2:
-            clusters.append(cluster)
-
-    if not clusters:
-        return None
-
-    def score(cluster: list[int]) -> float:
-        return sum(
-            max(1.0, (bounds[2] - bounds[0]) * (bounds[3] - bounds[1]))
-            * max(0.1, float(detection[2]))
-            for detection, bounds in (entries[index] for index in cluster)
-        )
-
-    clusters.sort(key=score, reverse=True)
-    if len(clusters) > 1 and score(clusters[0]) < 2 * score(clusters[1]):
-        return None
-
-    selected = [entries[index][1] for index in clusters[0]]
-    bounds = (
-        int(min(box[0] for box in selected)),
-        int(min(box[1] for box in selected)),
-        int(max(box[2] for box in selected)),
-        int(max(box[3] for box in selected)),
-    )
-    median_height = float(np.median([box[3] - box[1] for box in selected]))
-    return bounds, median_height
-
-
-def _find_panel_bounds(
-    image: np.ndarray,
-    text_bounds: tuple[int, int, int, int],
-) -> tuple[int, int, int, int] | None:
+def _find_dialogue_panel(image: np.ndarray) -> tuple[int, int, int, int] | None:
     height, width = image.shape[:2]
-    edges = cv2.Canny(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), 50, 150)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 50, 150)
     lines = cv2.HoughLinesP(
         edges,
         1,
@@ -110,24 +35,52 @@ def _find_panel_bounds(
     if lines is None:
         return None
 
-    horizontal_lines: list[tuple[int, int]] = []
+    horizontal_lines: list[int] = []
     for line in lines:
         x0, y0, x1, y1 = map(int, line.ravel())
         if abs(y1 - y0) <= 3 and abs(x1 - x0) >= width * 0.6:
-            horizontal_lines.append((min(y0, y1), max(y0, y1)))
-
-    _, text_top, _, text_bottom = text_bounds
-    max_gap = max(80, (text_bottom - text_top) * 4)
-    above = [line for line in horizontal_lines if 0 < text_top - line[1] <= max_gap]
-    below = [line for line in horizontal_lines if 0 <= line[0] - text_bottom <= max_gap]
-    if not above or not below:
+            horizontal_lines.append((y0 + y1) // 2)
+    if len(horizontal_lines) < 2:
         return None
 
-    nearest_above = max(line[1] for line in above)
-    nearest_below = min(line[0] for line in below)
-    top = min(line[0] for line in above if nearest_above - line[1] <= 5)
-    bottom = nearest_below
-    return 0, max(0, top - 2), width, min(height, bottom + 3)
+    grouped_lines: list[int] = []
+    for y in sorted(horizontal_lines):
+        if grouped_lines and y - grouped_lines[-1] <= 3:
+            grouped_lines[-1] = (grouped_lines[-1] + y) // 2
+        else:
+            grouped_lines.append(y)
+
+    max_gap = min(160, max(60, height // 3))
+    candidates: list[tuple[int, int, int, int]] = []
+    for index, top in enumerate(grouped_lines):
+        for bottom in grouped_lines[index + 1 :]:
+            gap = bottom - top
+            if gap < 30 or gap > max_gap:
+                continue
+
+            interior = gray[top + 4 : bottom - 3, 2 : width - 2]
+            component_count = 0
+            for lower, upper in ((170, 255), (0, 60)):
+                mask = cv2.inRange(interior, lower, upper)
+                count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+                component_count = max(
+                    component_count,
+                    sum(
+                        1
+                        for component in stats[1:count]
+                        if component[cv2.CC_STAT_AREA] >= 2
+                        and component[cv2.CC_STAT_WIDTH] <= max(100, width // 4)
+                        and component[cv2.CC_STAT_HEIGHT] <= max(40, height // 3)
+                    ),
+                )
+            if component_count >= 5:
+                candidates.append((gap, component_count, top, bottom))
+
+    if not candidates:
+        return None
+    _, _, top, bottom = max(candidates)
+    top = 0 if top <= 5 else top - 2
+    return 0, top, width, min(height, bottom + 2)
 
 
 def _find_text_bounds(image: np.ndarray) -> tuple[int, int, int, int] | None:
@@ -184,46 +137,151 @@ def _find_text_bounds(image: np.ndarray) -> tuple[int, int, int, int] | None:
 
 
 def _prepare_image(
-    image: np.ndarray, detections: list
+    image: np.ndarray,
+    *,
+    enhance: bool = False,
+    scale_override: int | None = None,
+    interpolation: int | None = None,
 ) -> tuple[np.ndarray, int, int, int]:
-    cluster = _find_text_cluster(detections)
-    if cluster is not None:
-        text_bounds, text_height = cluster
-        bounds = _find_panel_bounds(image, text_bounds)
-        if bounds is None:
-            padding = 16
-            x0, y0, x1, y1 = text_bounds
-            bounds = (
-                max(0, x0 - padding),
-                max(0, y0 - padding),
-                min(image.shape[1], x1 + padding),
-                min(image.shape[0], y1 + padding),
-            )
-        scale = 4 if text_height < 12 else 2 if text_height < 24 else 1
-    else:
-        bounds = _find_text_bounds(image)
-        if bounds is None:
-            bounds = (0, 0, image.shape[1], image.shape[0])
-        scale = 2 if max(bounds[2] - bounds[0], bounds[3] - bounds[1]) < 1200 else 1
+    bounds = _find_dialogue_panel(image) or _find_text_bounds(image)
+    if bounds is None:
+        bounds = (0, 0, image.shape[1], image.shape[0])
 
     x0, y0, x1, y1 = bounds
 
     image = image[y0:y1, x0:x1]
+    panel_height = y1 - y0
+    if panel_height < 100 and x1 - x0 < 800:
+        scale = 4
+    else:
+        scale = 2 if max(x1 - x0, y1 - y0) < 1200 else 1
+    if scale_override is not None:
+        scale = scale_override
     if scale > 1:
+        if interpolation is None:
+            interpolation = cv2.INTER_CUBIC if enhance else cv2.INTER_NEAREST
         image = cv2.resize(
-            image, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST
+            image, None, fx=scale, fy=scale, interpolation=interpolation
         )
+    if enhance:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        _, image = cv2.threshold(
+            gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     return image, x0, y0, scale
+
+
+def _mean_confidence(detections: list) -> float:
+    if not detections:
+        return 0.0
+    return sum(float(detection[2]) for detection in detections) / len(detections)
+
+
+def _run_ocr(image: np.ndarray, ocr: RapidOCR) -> list:
+    output = ocr(image, use_cls=False)
+    if not isinstance(output, RapidOCROutput):
+        raise RuntimeError("RapidOCR did not return text detection and recognition")
+    if output.boxes is None or output.txts is None or output.scores is None:
+        return []
+    return [
+        [box.tolist(), text, float(score)]
+        for box, text, score in zip(output.boxes, output.txts, output.scores)
+    ]
+
+
+def _merge_punctuation_hypotheses(
+    primary: list, alternate: list, primary_scale: int, alternate_scale: int
+) -> list:
+    merged = []
+    for detection in primary:
+        points = detection[0]
+        if not points:
+            merged.append(detection)
+            continue
+        primary_y = [point[1] / primary_scale for point in points]
+        primary_center = (min(primary_y) + max(primary_y)) / 2
+        matches = []
+        for candidate in alternate:
+            candidate_points = candidate[0]
+            if not candidate_points:
+                continue
+            candidate_y = [point[1] / alternate_scale for point in candidate_points]
+            candidate_center = (min(candidate_y) + max(candidate_y)) / 2
+            matches.append((abs(primary_center - candidate_center), candidate))
+        if not matches:
+            merged.append(detection)
+            continue
+
+        distance, candidate = min(matches, key=lambda match: match[0])
+        if (
+            distance > 4
+            or abs(float(detection[2]) - float(candidate[2])) > 0.03
+        ):
+            merged.append(detection)
+            continue
+
+        primary_tokens = str(detection[1]).split()
+        alternate_tokens = str(candidate[1]).split()
+        if len(primary_tokens) != len(alternate_tokens):
+            merged.append(detection)
+            continue
+
+        tokens = []
+        for primary_token, alternate_token in zip(primary_tokens, alternate_tokens):
+            primary_core = "".join(
+                character.casefold()
+                for character in primary_token
+                if character.isalnum()
+            )
+            alternate_core = "".join(
+                character.casefold()
+                for character in alternate_token
+                if character.isalnum()
+            )
+            primary_punctuation = "".join(
+                character for character in primary_token if not character.isalnum()
+            )
+            alternate_punctuation = "".join(
+                character for character in alternate_token if not character.isalnum()
+            )
+            if (
+                primary_core
+                and primary_core == alternate_core
+                and primary_punctuation != alternate_punctuation
+            ):
+                tokens.append(alternate_token)
+            else:
+                tokens.append(primary_token)
+
+        merged_detection = list(detection)
+        merged_detection[1] = " ".join(tokens)
+        merged.append(merged_detection)
+    return merged
 
 
 def recognize_image(
     image: np.ndarray, ocr: RapidOCR
 ) -> tuple[list[dict[str, object]], np.ndarray]:
-    initial_result, _ = ocr(image, use_cls=False)
-    processed_image, offset_x, offset_y, scale = _prepare_image(
-        image, initial_result or []
-    )
-    result, _ = ocr(processed_image, use_cls=False)
+    processed_image, offset_x, offset_y, scale = _prepare_image(image)
+    result = _run_ocr(processed_image, ocr)
+    if _mean_confidence(result or []) < 0.9:
+        enhanced_image, _, _, _ = _prepare_image(image, enhance=True)
+        enhanced_result = _run_ocr(enhanced_image, ocr)
+        if _mean_confidence(enhanced_result or []) > _mean_confidence(result or []):
+            result = enhanced_result
+            processed_image = enhanced_image
+            if any("!" in str(detection[1]) for detection in result or []):
+                alternate_image, _, _, alternate_scale = _prepare_image(
+                    image,
+                    scale_override=3,
+                    interpolation=cv2.INTER_LANCZOS4,
+                )
+                alternate_result = _run_ocr(alternate_image, ocr)
+                result = _merge_punctuation_hypotheses(
+                    result or [], alternate_result or [], scale, alternate_scale
+                )
+
     detections = [
         {
             "box": [
@@ -266,7 +324,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     image = cv2.imread(str(args.image))
     if image is None:
         parser.error(f"could not read image: {args.image}")
-    ocr = RapidOCR()
+    ocr = create_ocr()
     detections, processed_image = recognize_image(image, ocr)
 
     if args.save_preprocessed:
