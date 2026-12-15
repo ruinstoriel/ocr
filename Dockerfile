@@ -1,4 +1,4 @@
-FROM ghcr.io/prefix-dev/pixi:0.81.0
+FROM ghcr.io/prefix-dev/pixi:0.81.0 AS dependencies
 
 WORKDIR /app
 
@@ -8,6 +8,8 @@ RUN apt-get update \
 
 COPY pixi.toml pixi.lock ./
 RUN pixi install --locked
+
+FROM dependencies AS runtime
 
 COPY src ./src
 

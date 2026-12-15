@@ -128,8 +128,11 @@ class LlamaCppClient:
                         '"grammar":[{"pattern":"句式/语法结构","explanation":"结构解析"}]}]}。'
                         "将全部 OCR 正文视为同一段连续对话，结合上下文统一理解和翻译，"
                         "不要把各行当作互不相关的句子。"
-                        "sentences 数组必须按输入顺序对每条 OCR 文本恰好返回一项，"
-                        "不得拆分或合并行；每项 original 必须与对应文本完整一致。"
+                        "第一步先将跨行、换行和 OCR 识别断裂的片段整合为连续、自然的完整原文；"
+                        "第二步再基于整合后的完整原文进行总体翻译和重点选取。"
+                        "不得先逐行翻译、逐行出重点，或把“any”等跨行片段单独当作一句。"
+                        "sentences 数组只按整合后的完整逻辑句返回，可以少于或等于 OCR 行数；"
+                        "不得无故拆分句子，original 必须按顺序拼合回全部 OCR 原文。"
                         "translation 是整段连贯自然的译文，不加序号。"
                         "每条只列最多 5 个有学习价值的关键词，跳过普通功能词；"
                         "不要把标点符号当作单词；并列出相关固定短语和句式解析。"
@@ -217,15 +220,12 @@ class LlamaCppClient:
                 if character.isalnum()
             )
 
-        if len(sentences) != len(texts):
+        combined_original = normalize_original(" ".join(texts))
+        combined_sentences = normalize_original(
+            "".join(str(sentence["original"]) for sentence in sentences)
+        )
+        if combined_sentences != combined_original:
             raise LlamaCppError(
-                "llama.cpp must return one sentence analysis per OCR line"
+                "llama.cpp sentence analysis omits, changes, or reorders OCR text"
             )
-        for index, (sentence, text) in enumerate(
-            zip(sentences, texts), start=1
-        ):
-            if normalize_original(sentence["original"]) != normalize_original(text):
-                raise LlamaCppError(
-                    f"llama.cpp analysis for OCR line {index} omits or changes text"
-                )
         return analysis

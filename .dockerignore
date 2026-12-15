@@ -1,7 +1,11 @@
 .git
 .pixi
+.github
+.vscode
+.gitignore
 .env
 .env.*
 __pycache__
 *.py[cod]
 tests
+*.md
