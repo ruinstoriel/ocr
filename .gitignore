@@ -6,3 +6,6 @@ __pycache__/
 .ruff_cache/
 .env
 .env.*
+images/*
+.vscode/*
+preprocessed.png

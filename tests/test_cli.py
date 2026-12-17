@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from rapidocr.utils.output import RapidOCROutput
 
-from rapid_ocr.cli import _merge_punctuation_hypotheses, recognize_image
+from rapid_ocr.cli import _merge_punctuation_hypotheses, _prepare_image, recognize_image
 from rapid_ocr.region_detection import find_dialogue_panel, find_image_region
 
 
@@ -25,6 +25,33 @@ class FakeOCR:
 
 
 class RecognizeImageTests(unittest.TestCase):
+    def test_binarization_uses_white_biased_fixed_threshold(self) -> None:
+        with patch("rapid_ocr.cli.find_image_region", return_value=(0, 0, 32, 32)):
+            brighter = np.full((32, 32, 3), 240, dtype=np.uint8)
+            darker = np.full((32, 32, 3), 220, dtype=np.uint8)
+
+            bright_result, _, _, _ = _prepare_image(brighter, enhance=True)
+            dark_result, _, _, _ = _prepare_image(darker, enhance=True)
+
+        self.assertTrue(np.all(bright_result == 255))
+        self.assertTrue(np.all(dark_result == 0))
+
+    def test_binarizes_before_upscaling_with_nearest_neighbor(self) -> None:
+        image = np.zeros((32, 32, 3), dtype=np.uint8)
+        image[15, 12] = 255
+
+        with patch("rapid_ocr.cli.find_image_region", return_value=(0, 0, 32, 32)):
+            processed, _, _, _ = _prepare_image(
+                image,
+                enhance=True,
+                scale_override=4,
+                interpolation=cv2.INTER_LANCZOS4,
+            )
+
+        self.assertEqual(set(np.unique(processed)), {0, 255})
+        self.assertTrue(np.all(processed[60:64, 48:52] == 255))
+        self.assertTrue(np.all(processed[:60, :] == 0))
+
     def test_image_region_crops_portrait_and_landscape_by_orientation(self) -> None:
         portrait = np.full((400, 200, 3), 20, dtype=np.uint8)
         cv2.rectangle(portrait, (0, 100), (199, 170), (120, 120, 120), 2)

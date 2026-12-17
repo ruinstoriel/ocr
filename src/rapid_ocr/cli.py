@@ -43,18 +43,15 @@ def _prepare_image(
         scale = 2 if max(x1 - x0, y1 - y0) < 1200 else 1
     if scale_override is not None:
         scale = scale_override
+    if enhance:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        _, image = cv2.threshold(gray, 230, 255, cv2.THRESH_BINARY)
     if scale > 1:
-        if interpolation is None:
-            interpolation = cv2.INTER_CUBIC if enhance else cv2.INTER_NEAREST
+        if enhance or interpolation is None:
+            interpolation = cv2.INTER_NEAREST
         image = cv2.resize(
             image, None, fx=scale, fy=scale, interpolation=interpolation
         )
-    if enhance:
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        _, image = cv2.threshold(
-            gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-        )
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     return image, x0, y0, scale
 
 
