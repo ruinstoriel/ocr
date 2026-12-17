@@ -3,7 +3,6 @@ authors = ["toriel"]
 channels = ["conda-forge"]
 name = "ocr"
 platforms = ["win-64", "linux-64"]
-version = "0.2.3"
 
 [tasks]
 ocr = { cmd = "python -m rapid_ocr", env = { PYTHONPATH = "src" } }

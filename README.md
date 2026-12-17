@@ -63,6 +63,8 @@ curl.exe -X POST http://127.0.0.1:8000/ocr -F "file=@.\path\to\image.png"
 
 ### Docker
 
+发布版本记录在仓库根目录的 `VERSION` 文件中，Pixi 依赖配置保持稳定，更新版本号不会使 Docker 重建依赖层。
+
 本地构建并运行：
 
 ```powershell

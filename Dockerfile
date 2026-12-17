@@ -11,6 +11,7 @@ RUN pixi install --locked
 
 FROM dependencies AS runtime
 
+COPY VERSION ./VERSION
 COPY src ./src
 
 ENV PYTHONPATH=/app/src \
