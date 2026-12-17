@@ -3,15 +3,15 @@ import cv2
 from pathlib import Path
 import numpy as np
 def main():
-    path = Path("D:/python/ocr/images/b.png")
+    path = Path("D:/python/ocr/images/d.png")
     read_image =  cv2.imread(str(path))
     image = clip_half(read_image)
     height, width = image.shape[:2]
     print(f"Image dimensions: {width}x{height}")
     # shape = find_image_region(read_image)
     gray = cv2.cvtColor(read_image, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (3, 3), 1.4)
-    edges = cv2.Canny(blurred, 50, 150)
+    # blurred = cv2.GaussianBlur(gray, (3, 3), 0.5)
+    edges = cv2.Canny(gray, 50, 150)
     lines = cv2.HoughLinesP(
         edges,
         1,
@@ -21,7 +21,7 @@ def main():
         maxLineGap=3,
     )
     result = image.copy()
-
+    cv2.imwrite("D:/python/ocr/images/edges.png", edges)
     horizontal_lines: list[int] = []
     for line in lines:
         x0, y0, x1, y1 = map(int, line.ravel())
@@ -128,4 +128,4 @@ def clip_test():
     clipped = clip_half(read_image)
     cv2.imwrite(str(write_path), clipped)
 if __name__ == "__main__":
-    threshold_test()
+    main()

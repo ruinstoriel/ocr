@@ -7,8 +7,8 @@ import numpy as np
 def find_dialogue_panel(image: np.ndarray) -> tuple[int, int, int, int] | None:
     height, width = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (3, 3), 1.4)
-    edges = cv2.Canny(blurred, 50, 150)
+    # blurred = cv2.GaussianBlur(gray, (3, 3), 1.4)
+    edges = cv2.Canny(gray, 50, 150)
     lines = cv2.HoughLinesP(
         edges,
         1,
