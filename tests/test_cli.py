@@ -5,11 +5,8 @@ import cv2
 import numpy as np
 from rapidocr.utils.output import RapidOCROutput
 
-from rapid_ocr.cli import (
-    _find_dialogue_panel,
-    _merge_punctuation_hypotheses,
-    recognize_image,
-)
+from rapid_ocr.cli import _merge_punctuation_hypotheses, recognize_image
+from rapid_ocr.region_detection import find_dialogue_panel, find_image_region
 
 
 class FakeOCR:
@@ -28,21 +25,129 @@ class FakeOCR:
 
 
 class RecognizeImageTests(unittest.TestCase):
+    def test_image_region_crops_portrait_and_landscape_by_orientation(self) -> None:
+        portrait = np.full((400, 200, 3), 20, dtype=np.uint8)
+        cv2.rectangle(portrait, (0, 100), (199, 170), (120, 120, 120), 2)
+        for x in range(10, 180, 12):
+            cv2.rectangle(
+                portrait,
+                (x, 125),
+                (x + 4, 131),
+                (230, 230, 230),
+                -1,
+            )
+
+        portrait_bounds = find_image_region(portrait)
+
+        self.assertIsNotNone(portrait_bounds)
+        assert portrait_bounds is not None
+        self.assertLessEqual(portrait_bounds[3], 200)
+
+        landscape = np.full((200, 400, 3), 20, dtype=np.uint8)
+        cv2.rectangle(landscape, (220, 50), (399, 150), (120, 120, 120), 2)
+        for x in range(230, 390, 12):
+            cv2.rectangle(
+                landscape,
+                (x, 80),
+                (x + 4, 86),
+                (230, 230, 230),
+                -1,
+            )
+
+        landscape_bounds = find_image_region(landscape)
+
+        self.assertIsNotNone(landscape_bounds)
+        assert landscape_bounds is not None
+        self.assertGreaterEqual(landscape_bounds[0], 140)
+
     def test_finds_framed_text_panel_without_ocr(self) -> None:
-        image = np.full((120, 200, 3), 20, dtype=np.uint8)
-        cv2.rectangle(image, (0, 20), (199, 80), (120, 120, 120), 2)
-        for y in (35, 55):
-            for x in range(10, 110, 12):
-                cv2.rectangle(image, (x, y), (x + 4, y + 6), (230, 230, 230), -1)
+        for scale in (1, 2, 4):
+            with self.subTest(scale=scale):
+                height, width = 120 * scale, 200 * scale
+                top = height // 6
+                bottom = top + height // 3 - max(2, height // 60)
+                image = np.full((height, width, 3), 20, dtype=np.uint8)
+                cv2.rectangle(
+                    image,
+                    (0, top),
+                    (width - 1, bottom),
+                    (120, 120, 120),
+                    -1,
+                )
+                text_width = max(3, width // 50)
+                text_height = max(5, height // 24)
+                text_step = max(text_width + 1, width // 15)
+                for y in (top + height // 12, top + height // 6):
+                    for x in range(width // 20, width // 2, text_step):
+                        cv2.rectangle(
+                            image,
+                            (x, y),
+                            (x + text_width, y + text_height),
+                            (20, 20, 20),
+                            -1,
+                        )
 
-        bounds = _find_dialogue_panel(image)
+                bounds = find_dialogue_panel(image)
 
-        self.assertIsNotNone(bounds)
-        assert bounds is not None
-        self.assertEqual(bounds[0], 0)
-        self.assertEqual(bounds[2], image.shape[1])
-        self.assertLess(bounds[1], 20)
-        self.assertGreater(bounds[3], 80)
+                self.assertIsNotNone(bounds)
+                assert bounds is not None
+                self.assertEqual(bounds[0], 0)
+                self.assertEqual(bounds[2], width)
+                self.assertLess(bounds[1], top)
+                self.assertGreater(bounds[3], bottom)
+
+    def test_prefers_text_dense_panel_over_taller_empty_panel(self) -> None:
+        for scale in (1, 2, 4):
+            with self.subTest(scale=scale):
+                height, width = 260 * scale, 256 * scale
+                first_top = height // 13
+                panel_height = int(height * 0.3)
+                second_top = int(height * 0.58)
+                image = np.full((height, width, 3), 20, dtype=np.uint8)
+                cv2.rectangle(
+                    image,
+                    (0, first_top),
+                    (width - 1, first_top + panel_height),
+                    (120, 120, 120),
+                    -1,
+                )
+                cv2.rectangle(
+                    image,
+                    (0, second_top),
+                    (width - 1, second_top + panel_height),
+                    (120, 120, 120),
+                    -1,
+                )
+                text_width = max(3, width // 60)
+                text_height = max(5, height // 40)
+                text_step = max(text_width + 1, width // 20)
+                for x in range(width // 25, width // 3, text_step):
+                    cv2.rectangle(
+                        image,
+                        (x, first_top + panel_height // 3),
+                        (x + text_width, first_top + panel_height // 3 + text_height),
+                        (20, 20, 20),
+                        -1,
+                    )
+                for y in (
+                    second_top + panel_height // 4,
+                    second_top + panel_height // 2,
+                ):
+                    for x in range(width // 25, int(width * 0.9), text_step):
+                        cv2.rectangle(
+                            image,
+                            (x, y),
+                            (x + text_width, y + text_height),
+                            (20, 20, 20),
+                            -1,
+                        )
+
+                bounds = find_dialogue_panel(image)
+
+                self.assertIsNotNone(bounds)
+                assert bounds is not None
+                self.assertGreater(bounds[1], height // 2)
+                self.assertLess(bounds[3], height)
 
     def test_merges_alternate_punctuation_without_changing_word_hypotheses(self) -> None:
         primary = [

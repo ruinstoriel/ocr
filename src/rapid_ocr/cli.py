@@ -8,6 +8,8 @@ import numpy as np
 from rapidocr import ModelType, OCRVersion, RapidOCR
 from rapidocr.utils.output import RapidOCROutput
 
+from .region_detection import find_image_region
+
 
 def create_ocr() -> RapidOCR:
     return RapidOCR(
@@ -20,122 +22,6 @@ def create_ocr() -> RapidOCR:
     )
 
 
-def _find_dialogue_panel(image: np.ndarray) -> tuple[int, int, int, int] | None:
-    height, width = image.shape[:2]
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    edges = cv2.Canny(gray, 50, 150)
-    lines = cv2.HoughLinesP(
-        edges,
-        1,
-        np.pi / 180,
-        threshold=max(20, width // 4),
-        minLineLength=max(20, int(width * 0.6)),
-        maxLineGap=8,
-    )
-    if lines is None:
-        return None
-
-    horizontal_lines: list[int] = []
-    for line in lines:
-        x0, y0, x1, y1 = map(int, line.ravel())
-        if abs(y1 - y0) <= 3 and abs(x1 - x0) >= width * 0.6:
-            horizontal_lines.append((y0 + y1) // 2)
-    if len(horizontal_lines) < 2:
-        return None
-
-    grouped_lines: list[int] = []
-    for y in sorted(horizontal_lines):
-        if grouped_lines and y - grouped_lines[-1] <= 3:
-            grouped_lines[-1] = (grouped_lines[-1] + y) // 2
-        else:
-            grouped_lines.append(y)
-
-    max_gap = min(160, max(60, height // 3))
-    candidates: list[tuple[int, int, int, int]] = []
-    for index, top in enumerate(grouped_lines):
-        for bottom in grouped_lines[index + 1 :]:
-            gap = bottom - top
-            if gap < 30 or gap > max_gap:
-                continue
-
-            interior = gray[top + 4 : bottom - 3, 2 : width - 2]
-            component_count = 0
-            for lower, upper in ((170, 255), (0, 60)):
-                mask = cv2.inRange(interior, lower, upper)
-                count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
-                component_count = max(
-                    component_count,
-                    sum(
-                        1
-                        for component in stats[1:count]
-                        if component[cv2.CC_STAT_AREA] >= 2
-                        and component[cv2.CC_STAT_WIDTH] <= max(100, width // 4)
-                        and component[cv2.CC_STAT_HEIGHT] <= max(40, height // 3)
-                    ),
-                )
-            if component_count >= 5:
-                candidates.append((gap, component_count, top, bottom))
-
-    if not candidates:
-        return None
-    _, _, top, bottom = max(candidates)
-    top = 0 if top <= 5 else top - 2
-    return 0, top, width, min(height, bottom + 2)
-
-
-def _find_text_bounds(image: np.ndarray) -> tuple[int, int, int, int] | None:
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    height, width = gray.shape
-    candidates: list[tuple[int, int, int, int]] = []
-
-    for threshold, invert in ((170, False), (200, False), (230, False), (60, True)):
-        if invert:
-            mask = cv2.inRange(gray, 0, threshold)
-        else:
-            mask = cv2.inRange(gray, threshold, 255)
-        count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
-        components = [
-            stats[index]
-            for index in range(1, count)
-            if stats[index, cv2.CC_STAT_AREA] >= 2
-            and stats[index, cv2.CC_STAT_WIDTH] <= max(100, width // 4)
-            and stats[index, cv2.CC_STAT_HEIGHT] <= max(40, height // 3)
-        ]
-        if len(components) < 5:
-            continue
-
-        x0 = min(component[cv2.CC_STAT_LEFT] for component in components)
-        y0 = min(component[cv2.CC_STAT_TOP] for component in components)
-        x1 = max(
-            component[cv2.CC_STAT_LEFT] + component[cv2.CC_STAT_WIDTH]
-            for component in components
-        )
-        y1 = max(
-            component[cv2.CC_STAT_TOP] + component[cv2.CC_STAT_HEIGHT]
-            for component in components
-        )
-        candidates.append((x0, y0, x1, y1))
-
-    if not candidates:
-        return None
-
-    bounds = min(
-        candidates,
-        key=lambda box: (box[2] - box[0]) * (box[3] - box[1]),
-    )
-    x0, y0, x1, y1 = bounds
-    if (x1 - x0) * (y1 - y0) > width * height * 0.9:
-        return None
-
-    padding = 16
-    return (
-        max(0, x0 - padding),
-        max(0, y0 - padding),
-        min(width, x1 + padding),
-        min(height, y1 + padding),
-    )
-
-
 def _prepare_image(
     image: np.ndarray,
     *,
@@ -143,7 +29,7 @@ def _prepare_image(
     scale_override: int | None = None,
     interpolation: int | None = None,
 ) -> tuple[np.ndarray, int, int, int]:
-    bounds = _find_dialogue_panel(image) or _find_text_bounds(image)
+    bounds = find_image_region(image)
     if bounds is None:
         bounds = (0, 0, image.shape[1], image.shape[0])
 
@@ -263,24 +149,27 @@ def _merge_punctuation_hypotheses(
 def recognize_image(
     image: np.ndarray, ocr: RapidOCR
 ) -> tuple[list[dict[str, object]], np.ndarray]:
-    processed_image, offset_x, offset_y, scale = _prepare_image(image)
+    processed_image, offset_x, offset_y, scale = _prepare_image(
+        image,
+        enhance=True,
+    )
     result = _run_ocr(processed_image, ocr)
     if _mean_confidence(result or []) < 0.9:
-        enhanced_image, _, _, _ = _prepare_image(image, enhance=True)
-        enhanced_result = _run_ocr(enhanced_image, ocr)
-        if _mean_confidence(enhanced_result or []) > _mean_confidence(result or []):
-            result = enhanced_result
-            processed_image = enhanced_image
-            if any("!" in str(detection[1]) for detection in result or []):
-                alternate_image, _, _, alternate_scale = _prepare_image(
-                    image,
-                    scale_override=3,
-                    interpolation=cv2.INTER_LANCZOS4,
-                )
-                alternate_result = _run_ocr(alternate_image, ocr)
-                result = _merge_punctuation_hypotheses(
-                    result or [], alternate_result or [], scale, alternate_scale
-                )
+        enlarged_image, _, _, enlarged_scale = _prepare_image(
+            image,
+            enhance=True,
+            scale_override=3,
+            interpolation=cv2.INTER_LANCZOS4,
+        )
+        enlarged_result = _run_ocr(enlarged_image, ocr)
+        if _mean_confidence(enlarged_result or []) > _mean_confidence(result or []):
+            result = enlarged_result
+            processed_image = enlarged_image
+            scale = enlarged_scale
+        if any("!" in str(detection[1]) for detection in result or []):
+            result = _merge_punctuation_hypotheses(
+                result or [], enlarged_result or [], scale, enlarged_scale
+            )
 
     detections = [
         {
