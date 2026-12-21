@@ -86,6 +86,8 @@ NEXTCLOUD_TALK_TOKEN=your-conversation-token
 
 容器监听 `0.0.0.0:8000`，主机端口映射后可通过 `http://127.0.0.1:8000` 访问。
 
+Docker 镜像会在构建阶段预下载 RapidOCR 模型并放入依赖层。更新源码时，容器通常只需拉取源码层，不会再次下载模型；首次拉取镜像仍会下载完整镜像和已预缓存的模型。
+
 GitHub Actions 会在分支推送、`v*` 标签推送或手动触发时构建并推送到 GHCR。默认分支生成 `latest` 标签，其他构建也会生成分支、版本或提交 SHA 标签。镜像地址为 `ghcr.io/<owner>/<repository>`。工作流使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需单独配置 GHCR 账号密码；如需拉取私有镜像，请在部署环境配置有权限的 GitHub Token。
 
 ### OCR 识别并翻译解析

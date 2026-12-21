@@ -8,6 +8,7 @@ RUN apt-get update \
 
 COPY pixi.toml pixi.lock ./
 RUN pixi install --locked
+RUN pixi run python -c "from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR; RapidOCR(params={'Det.ocr_version': OCRVersion.PPOCRV5, 'Det.model_type': ModelType.MOBILE, 'Rec.ocr_version': OCRVersion.PPOCRV5, 'Rec.model_type': ModelType.MOBILE, 'Rec.lang_type': LangRec.EN})"
 
 FROM dependencies AS runtime
 
