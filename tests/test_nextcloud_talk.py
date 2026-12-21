@@ -106,6 +106,38 @@ class NextcloudTalkTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("\nGood（", message)
 
+    def test_formats_cross_line_recognition_as_combined_text(self) -> None:
+        message = format_analysis_message(
+            [
+                {"text": "Lower"},
+                {"text": "your"},
+                {"text": "guard,"},
+                {"text": "and"},
+                {"text": "you"},
+                {"text": "allow"},
+                {"text": "the enemy"},
+                {"text": "in!"},
+            ],
+            {
+                "translation": "放下你的防备，让敌人进来！",
+                "sentences": [
+                    {
+                        "original": "Lower your guard, and you allow the enemy in!",
+                        "translation": "放下你的防备，让敌人进来！",
+                        "words": [],
+                        "phrases": [],
+                        "grammar": [],
+                    }
+                ],
+            },
+        )
+
+        self.assertIn(
+            "识别文本：\nLower your guard, and you allow the enemy in!",
+            message,
+        )
+        self.assertNotIn("- Lower", message)
+
 
 if __name__ == "__main__":
     unittest.main()

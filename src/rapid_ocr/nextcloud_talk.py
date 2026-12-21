@@ -70,12 +70,24 @@ def format_analysis_message(
     detections: list[dict[str, object]], analysis: dict[str, object]
 ) -> str:
     lines = ["OCR 识别与分析结果", "识别文本："]
-    lines.extend(
-        f"- {text}"
-        for detection in detections
-        if (text := str(detection.get("text", "")).strip())
-    )
-    if not detections:
+    sentences = analysis.get("sentences", [])
+    recognized_text = ""
+    if isinstance(sentences, list):
+        recognized_text = " ".join(
+            str(sentence.get("original", "")).strip()
+            for sentence in sentences
+            if isinstance(sentence, dict)
+            and str(sentence.get("original", "")).strip()
+        )
+    if not recognized_text:
+        recognized_text = " ".join(
+            text
+            for detection in detections
+            if (text := str(detection.get("text", "")).strip())
+        )
+    if recognized_text:
+        lines.append(recognized_text)
+    else:
         lines.append("未检测到文本")
 
     lines.extend(["", "完整译文：", str(analysis.get("translation", ""))])
