@@ -90,14 +90,29 @@ def format_analysis_message(
             ]
         )
         words = sentence.get("words", [])
-        if words:
-            lines.append(
-                "单词：" + "；".join(
-                    f"{word.get('word', '')}（{word.get('meaning', '')}，"
-                    f"{word.get('part_of_speech', '')}）"
-                    for word in words
+        if isinstance(words, list):
+            formatted_words: list[str] = []
+            seen_words: set[str] = set()
+            for word in words:
+                if not isinstance(word, dict):
+                    continue
+                text = str(word.get("word", "")).strip()
+                if not text:
+                    continue
+                normalized = text.casefold()
+                if normalized in seen_words:
+                    continue
+                seen_words.add(normalized)
+                meaning = str(word.get("meaning", "")).strip()
+                part_of_speech = str(word.get("part_of_speech", "")).strip()
+                details = "，".join(
+                    detail for detail in (meaning, part_of_speech) if detail
                 )
-            )
+                formatted_words.append(
+                    f"{text}（{details}）" if details else text
+                )
+            if formatted_words:
+                lines.append("单词：" + "；".join(formatted_words))
         phrases = sentence.get("phrases", [])
         if phrases:
             lines.append(

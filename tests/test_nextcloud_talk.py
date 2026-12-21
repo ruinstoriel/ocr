@@ -73,7 +73,23 @@ class NextcloudTalkTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "original": "Good morning",
                         "translation": "早上好",
-                        "words": [],
+                        "words": [
+                            {
+                                "word": "Good",
+                                "meaning": "好",
+                                "part_of_speech": "形容词",
+                            },
+                            {
+                                "word": "Good",
+                                "meaning": "好",
+                                "part_of_speech": "形容词",
+                            },
+                            {
+                                "word": "morning",
+                                "meaning": "早晨",
+                                "part_of_speech": "名词",
+                            },
+                        ],
                         "phrases": [],
                         "grammar": [],
                     }
@@ -84,6 +100,11 @@ class NextcloudTalkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Good morning", message)
         self.assertIn("完整译文：\n早上好", message)
         self.assertIn("译文：早上好", message)
+        self.assertIn(
+            "单词：Good（好，形容词）；morning（早晨，名词）",
+            message,
+        )
+        self.assertNotIn("\nGood（", message)
 
 
 if __name__ == "__main__":
