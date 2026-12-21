@@ -1,11 +1,12 @@
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Sequence
 
 import cv2
 import numpy as np
-from rapidocr import ModelType, OCRVersion, RapidOCR
+from rapidocr import ModelType, OCRVersion, RapidOCR,LangRec
 from rapidocr.utils.output import RapidOCROutput
 
 from .region_detection import find_image_region
@@ -14,10 +15,11 @@ from .region_detection import find_image_region
 def create_ocr() -> RapidOCR:
     return RapidOCR(
         params={
-            "Det.ocr_version": OCRVersion.PPOCRV6,
-            "Det.model_type": ModelType.MEDIUM,
-            "Rec.ocr_version": OCRVersion.PPOCRV6,
-            "Rec.model_type": ModelType.MEDIUM,
+            "Det.ocr_version": OCRVersion.PPOCRV5,
+            "Det.model_type": ModelType.MOBILE,
+            "Rec.ocr_version": OCRVersion.PPOCRV5,
+            "Rec.model_type": ModelType.MOBILE,
+            "Rec.lang_type": LangRec.EN,
         }
     )
 
@@ -61,8 +63,57 @@ def _mean_confidence(detections: list) -> float:
     return sum(float(detection[2]) for detection in detections) / len(detections)
 
 
-def _run_ocr(image: np.ndarray, ocr: RapidOCR) -> list:
-    output = ocr(image, use_cls=False)
+def _run_ocr(
+    image: np.ndarray,
+    ocr: RapidOCR,
+    *,
+    debug: bool = False,
+    debug_label: str = "primary",
+) -> list:
+    if debug:
+        ocr.update_params(use_cls=False)
+        original_image = ocr.load_img(image)
+        prepared_image, op_record = ocr.preprocess_img(original_image)
+        det_result, cls_result, rec_result, cropped_images = ocr.run_ocr_steps(
+            prepared_image, op_record
+        )
+        raw_results = {
+            "variant": debug_label,
+            "det": {
+                "boxes": (
+                    det_result.boxes.tolist()
+                    if det_result.boxes is not None
+                    else None
+                ),
+                "scores": (
+                    [float(score) for score in det_result.scores]
+                    if det_result.scores is not None
+                    else None
+                ),
+                "elapsed": det_result.elapse,
+            },
+            "rec": {
+                "texts": list(rec_result.txts) if rec_result.txts is not None else None,
+                "scores": (
+                    [float(score) for score in rec_result.scores]
+                    if rec_result.txts is not None
+                    else None
+                ),
+                "elapsed": rec_result.elapse,
+            },
+        }
+        print(json.dumps(raw_results, ensure_ascii=False, indent=2), file=sys.stderr)
+        output = ocr.build_final_output(
+            original_image,
+            det_result,
+            cls_result,
+            rec_result,
+            cropped_images,
+            op_record,
+        )
+    else:
+        output = ocr(image, use_cls=False)
+
     if not isinstance(output, RapidOCROutput):
         raise RuntimeError("RapidOCR did not return text detection and recognition")
     if output.boxes is None or output.txts is None or output.scores is None:
@@ -144,13 +195,13 @@ def _merge_punctuation_hypotheses(
 
 
 def recognize_image(
-    image: np.ndarray, ocr: RapidOCR
+    image: np.ndarray, ocr: RapidOCR, *, debug: bool = False
 ) -> tuple[list[dict[str, object]], np.ndarray]:
     processed_image, offset_x, offset_y, scale = _prepare_image(
         image,
         enhance=True,
     )
-    result = _run_ocr(processed_image, ocr)
+    result = _run_ocr(processed_image, ocr, debug=debug)
     if _mean_confidence(result or []) < 0.9:
         enlarged_image, _, _, enlarged_scale = _prepare_image(
             image,
@@ -158,7 +209,9 @@ def recognize_image(
             scale_override=3,
             interpolation=cv2.INTER_LANCZOS4,
         )
-        enlarged_result = _run_ocr(enlarged_image, ocr)
+        enlarged_result = _run_ocr(
+            enlarged_image, ocr, debug=debug, debug_label="enlarged"
+        )
         if _mean_confidence(enlarged_result or []) > _mean_confidence(result or []):
             result = enlarged_result
             processed_image = enlarged_image
@@ -198,6 +251,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Save the processed image that will be passed to OCR",
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Print raw detector and recognizer results to stderr",
+    )
     return parser
 
 
@@ -211,7 +269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if image is None:
         parser.error(f"could not read image: {args.image}")
     ocr = create_ocr()
-    detections, processed_image = recognize_image(image, ocr)
+    detections, processed_image = recognize_image(image, ocr, debug=args.debug)
 
     if args.save_preprocessed:
         if args.save_preprocessed.resolve() == args.image.resolve():

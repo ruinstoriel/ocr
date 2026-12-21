@@ -92,8 +92,8 @@ def clip_half(image: np.ndarray):
         crop = image[:, x0:]
     return crop
 def inRange_test():
-    path = Path("D:/python/ocr/images/a.png")
-    write_path = Path("D:/python/ocr/images/a_inrange_0_60.png")
+    path = Path("D:/python/ocr/images/e.png")
+    write_path = Path("D:/python/ocr/images/e_inrange_0_60.png")
     read_image =  cv2.imread(str(path))
     mask = cv2.inRange(read_image, 0, 60)
     count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
@@ -112,6 +112,13 @@ def inRange_test():
 
     cv2.imwrite("components.png", read_image)
     cv2.imwrite(str(write_path), mask)
+def repaire_test():
+    path = Path("D:/python/ocr/preprocessed.png")
+    write_path = Path("D:/python/ocr/images/preprocessed_repaired.png")
+    read_image =  cv2.imread(str(path))
+    kernel = np.ones((2, 2), np.uint8)
+    repaired_image = cv2.dilate(read_image, kernel, iterations=1)
+    cv2.imwrite(str(write_path), repaired_image)
 def threshold_test():
     path = Path("D:/python/ocr/images/a.png")
     write_path = Path("D:/python/ocr/images/a_threshold.png")
@@ -128,4 +135,4 @@ def clip_test():
     clipped = clip_half(read_image)
     cv2.imwrite(str(write_path), clipped)
 if __name__ == "__main__":
-    main()
+    repaire_test()

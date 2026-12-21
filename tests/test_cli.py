@@ -1,11 +1,20 @@
+import json
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import cv2
 import numpy as np
 from rapidocr.utils.output import RapidOCROutput
 
-from rapid_ocr.cli import _merge_punctuation_hypotheses, _prepare_image, recognize_image
+from rapid_ocr.cli import (
+    _merge_punctuation_hypotheses,
+    _prepare_image,
+    _run_ocr,
+    recognize_image,
+)
 from rapid_ocr.region_detection import find_dialogue_panel, find_image_region
 
 
@@ -25,6 +34,39 @@ class FakeOCR:
 
 
 class RecognizeImageTests(unittest.TestCase):
+    def test_debug_prints_raw_detector_and_recognizer_results(self) -> None:
+        box = [[0, 0], [20, 0], [20, 10], [0, 10]]
+        output = RapidOCROutput(
+            boxes=np.array([box]),
+            txts=("Queen",),
+            scores=(0.9,),
+        )
+        ocr = SimpleNamespace(
+            update_params=lambda **_kwargs: None,
+            load_img=lambda image: image,
+            preprocess_img=lambda image: (image, {}),
+            run_ocr_steps=lambda _image, _record: (
+                SimpleNamespace(boxes=np.array([box]), scores=[0.99], elapse=0.1),
+                object(),
+                SimpleNamespace(txts=("Gueen",), scores=[0.8], elapse=0.2),
+                [],
+            ),
+            build_final_output=lambda *_args: output,
+        )
+        stderr = StringIO()
+
+        with redirect_stderr(stderr):
+            detections = _run_ocr(
+                np.zeros((20, 20, 3), dtype=np.uint8), ocr, debug=True
+            )
+
+        debug_result = json.loads(stderr.getvalue())
+        self.assertEqual(debug_result["det"]["boxes"], [box])
+        self.assertEqual(debug_result["det"]["scores"], [0.99])
+        self.assertEqual(debug_result["rec"]["texts"], ["Gueen"])
+        self.assertEqual(debug_result["rec"]["scores"], [0.8])
+        self.assertEqual(detections[0][1], "Queen")
+
     def test_binarization_uses_white_biased_fixed_threshold(self) -> None:
         with patch("rapid_ocr.cli.find_image_region", return_value=(0, 0, 32, 32)):
             brighter = np.full((32, 32, 3), 240, dtype=np.uint8)
