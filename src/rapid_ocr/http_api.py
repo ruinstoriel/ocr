@@ -3,7 +3,6 @@ from threading import Lock
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from rapidocr import RapidOCR
 from starlette.concurrency import run_in_threadpool
 
 from .cli import create_ocr, recognize_image
@@ -20,7 +19,7 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="RapidOCR API", version="0.1.0")
+    app = FastAPI(title="ONNX OCR API", version="0.1.0")
     ocr = create_ocr()
     llama = LlamaCppClient()
     ocr_lock = Lock()
@@ -41,7 +40,10 @@ def create_app() -> FastAPI:
 
     def run_ocr(image: np.ndarray) -> list[dict[str, object]]:
         with ocr_lock:
-            detections, _ = recognize_image(image, ocr)
+            try:
+                detections, _, _ = recognize_image(image, ocr)
+            except (FileNotFoundError, RuntimeError) as error:
+                raise HTTPException(status_code=503, detail=str(error)) from error
         return detections
 
     def analyze_image(

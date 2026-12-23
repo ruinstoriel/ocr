@@ -1,285 +1,221 @@
-import json
+import tempfile
 import unittest
-from contextlib import redirect_stderr
-from io import StringIO
-from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import patch
 
 import cv2
 import numpy as np
-from rapidocr.utils.output import RapidOCROutput
 
-from rapid_ocr.cli import (
-    _merge_punctuation_hypotheses,
-    _prepare_image,
-    _run_ocr,
-    recognize_image,
-)
-from rapid_ocr.region_detection import find_dialogue_panel, find_image_region
+from rapid_ocr.cli import _prepare_region, main, recognize_image
+from rapid_ocr.line_cropping import crop_text_lines, normalize_band, stroke_width
+from rapid_ocr.onnx_recognizer import ONNXRecognizer, _decode_ctc, _prepare_line
 
 
-class FakeOCR:
-    def __init__(self, results: list[list]) -> None:
-        self.results = iter(results)
-        self.call_count = 0
+class FakeRecognizer:
+    def __init__(self) -> None:
+        self.images: list[np.ndarray] = []
 
-    def __call__(self, _image: np.ndarray, *, use_cls: bool) -> RapidOCROutput:
-        self.call_count += 1
-        rows = next(self.results)
-        return RapidOCROutput(
-            boxes=np.array([row[0] for row in rows]) if rows else None,
-            txts=tuple(row[1] for row in rows) if rows else None,
-            scores=tuple(row[2] for row in rows) if rows else None,
+    def prepare_lines(self, images: list[np.ndarray]) -> list[np.ndarray]:
+        self.images = images
+        return [_prepare_line(image) for image in images]
+
+    def recognize_prepared(
+        self, images: list[np.ndarray]
+    ) -> list[tuple[str, float]]:
+        return [(f"line {index}", 0.9) for index in range(1, len(images) + 1)]
+
+
+class LineCroppingTests(unittest.TestCase):
+    def test_keeps_a_sample_scale_and_normalizes_large_strokes(self) -> None:
+        reference = np.zeros((32, 128), dtype=np.uint8)
+        reference[2:30, 20:24] = 255
+        self.assertEqual(stroke_width(reference), 4)
+        self.assertIs(normalize_band(reference), reference)
+
+        large = np.zeros((120, 120), dtype=np.uint8)
+        large[:, 20:44] = 255
+        normalized = normalize_band(large)
+
+        self.assertEqual(normalized.shape, (20, 20))
+        self.assertEqual(stroke_width(normalized), 4)
+        self.assertEqual(set(np.unique(normalized)), {0, 255})
+
+    def test_crops_dark_text_lines_and_preserves_original_coordinates(self) -> None:
+        image = np.full((100, 120, 3), 255, dtype=np.uint8)
+        cv2.putText(
+            image, "First", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1
+        )
+        cv2.putText(
+            image, "Second", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1
         )
 
+        lines = crop_text_lines(image)
 
-class RecognizeImageTests(unittest.TestCase):
-    def test_debug_prints_raw_detector_and_recognizer_results(self) -> None:
-        box = [[0, 0], [20, 0], [20, 10], [0, 10]]
-        output = RapidOCROutput(
-            boxes=np.array([box]),
-            txts=("Queen",),
-            scores=(0.9,),
+        self.assertEqual(len(lines), 2)
+        self.assertLess(lines[0][1][3], lines[1][1][1])
+        self.assertTrue(all(line.shape[1] == image.shape[1] for line, _ in lines))
+
+    def test_crops_light_text_on_dark_background(self) -> None:
+        image = np.zeros((80, 120, 3), dtype=np.uint8)
+        cv2.putText(
+            image, "Text", (10, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2
         )
-        ocr = SimpleNamespace(
-            update_params=lambda **_kwargs: None,
-            load_img=lambda image: image,
-            preprocess_img=lambda image: (image, {}),
-            run_ocr_steps=lambda _image, _record: (
-                SimpleNamespace(boxes=np.array([box]), scores=[0.99], elapse=0.1),
-                object(),
-                SimpleNamespace(txts=("Gueen",), scores=[0.8], elapse=0.2),
-                [],
-            ),
-            build_final_output=lambda *_args: output,
+
+        lines = crop_text_lines(image)
+
+        self.assertEqual(len(lines), 1)
+        self.assertLess(lines[0][1][1], 45)
+        self.assertGreater(lines[0][1][3], 45)
+
+    def test_blank_image_has_no_lines(self) -> None:
+        image = np.full((50, 80, 3), 255, dtype=np.uint8)
+
+        self.assertEqual(crop_text_lines(image), [])
+
+    def test_rejects_unsupported_image_shape(self) -> None:
+        with self.assertRaises(ValueError):
+            crop_text_lines(np.zeros((20, 20, 4), dtype=np.uint8))
+
+
+class RecognitionPipelineTests(unittest.TestCase):
+    def test_shrinks_original_bounds_then_upscales_four_times(self) -> None:
+        image = np.full((100, 120, 3), 32, dtype=np.uint8)
+
+        with patch(
+            "rapid_ocr.cli.find_image_region",
+            return_value=(10, 10, 90, 90),
+        ):
+            region, offset_x, offset_y, scale = _prepare_region(image)
+
+        self.assertEqual((offset_x, offset_y, scale), (10, 14, 4))
+        self.assertEqual(region.shape[:2], (288, 320))
+
+    def test_saves_full_bounds_and_recognizes_each_line(self) -> None:
+        image = np.full((100, 120, 3), 255, dtype=np.uint8)
+        cv2.putText(
+            image, "First", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1
         )
-        stderr = StringIO()
+        cv2.putText(
+            image, "Second", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1
+        )
+        recognizer = FakeRecognizer()
 
-        with redirect_stderr(stderr):
-            detections = _run_ocr(
-                np.zeros((20, 20, 3), dtype=np.uint8), ocr, debug=True
-            )
+        with patch(
+            "rapid_ocr.cli.find_image_region",
+            return_value=(0, 0, image.shape[1], image.shape[0]),
+        ):
+            detections, processed, crops = recognize_image(image, recognizer)
 
-        debug_result = json.loads(stderr.getvalue())
-        self.assertEqual(debug_result["det"]["boxes"], [box])
-        self.assertEqual(debug_result["det"]["scores"], [0.99])
-        self.assertEqual(debug_result["rec"]["texts"], ["Gueen"])
-        self.assertEqual(debug_result["rec"]["scores"], [0.8])
-        self.assertEqual(detections[0][1], "Queen")
-
-    def test_binarization_uses_white_biased_fixed_threshold(self) -> None:
-        with patch("rapid_ocr.cli.find_image_region", return_value=(0, 0, 32, 32)):
-            brighter = np.full((32, 32, 3), 240, dtype=np.uint8)
-            darker = np.full((32, 32, 3), 220, dtype=np.uint8)
-
-            bright_result, _, _, _ = _prepare_image(brighter, enhance=True)
-            dark_result, _, _, _ = _prepare_image(darker, enhance=True)
-
-        self.assertTrue(np.all(bright_result == 255))
-        self.assertTrue(np.all(dark_result == 0))
-
-    def test_binarizes_before_upscaling_with_nearest_neighbor(self) -> None:
-        image = np.zeros((32, 32, 3), dtype=np.uint8)
-        image[15, 12] = 255
-
-        with patch("rapid_ocr.cli.find_image_region", return_value=(0, 0, 32, 32)):
-            processed, _, _, _ = _prepare_image(
-                image,
-                enhance=True,
-                scale_override=4,
-                interpolation=cv2.INTER_LANCZOS4,
-            )
-
+        self.assertEqual([item["text"] for item in detections], ["line 1", "line 2"])
+        self.assertEqual(len(recognizer.images), 2)
+        self.assertEqual(detections[0]["box"][0][0], 0)
+        self.assertGreater(detections[1]["box"][0][1], detections[0]["box"][0][1])
+        self.assertEqual(processed.shape[:2], (360, 480))
+        self.assertTrue(
+            all(line.shape[0] < processed.shape[0] for line in recognizer.images)
+        )
+        self.assertEqual(len(crops), 2)
+        self.assertTrue(all(set(np.unique(crop)) <= {0, 255} for crop in crops))
         self.assertEqual(set(np.unique(processed)), {0, 255})
-        self.assertTrue(np.all(processed[60:64, 48:52] == 255))
-        self.assertTrue(np.all(processed[:60, :] == 0))
 
-    def test_image_region_crops_portrait_and_landscape_by_orientation(self) -> None:
-        portrait = np.full((400, 200, 3), 20, dtype=np.uint8)
-        cv2.rectangle(portrait, (0, 100), (199, 170), (120, 120, 120), 2)
-        for x in range(10, 180, 12):
-            cv2.rectangle(
-                portrait,
-                (x, 125),
-                (x + 4, 131),
-                (230, 230, 230),
-                -1,
-            )
-
-        portrait_bounds = find_image_region(portrait)
-
-        self.assertIsNotNone(portrait_bounds)
-        assert portrait_bounds is not None
-        self.assertLessEqual(portrait_bounds[3], 200)
-
-        landscape = np.full((200, 400, 3), 20, dtype=np.uint8)
-        cv2.rectangle(landscape, (220, 50), (399, 150), (120, 120, 120), 2)
-        for x in range(230, 390, 12):
-            cv2.rectangle(
-                landscape,
-                (x, 80),
-                (x + 4, 86),
-                (230, 230, 230),
-                -1,
-            )
-
-        landscape_bounds = find_image_region(landscape)
-
-        self.assertIsNotNone(landscape_bounds)
-        assert landscape_bounds is not None
-        self.assertGreaterEqual(landscape_bounds[0], 140)
-
-    def test_finds_framed_text_panel_without_ocr(self) -> None:
-        for scale in (1, 2, 4):
-            with self.subTest(scale=scale):
-                height, width = 120 * scale, 200 * scale
-                top = height // 6
-                bottom = top + height // 3 - max(2, height // 60)
-                image = np.full((height, width, 3), 20, dtype=np.uint8)
-                cv2.rectangle(
-                    image,
-                    (0, top),
-                    (width - 1, bottom),
-                    (120, 120, 120),
-                    -1,
-                )
-                text_width = max(3, width // 50)
-                text_height = max(5, height // 24)
-                text_step = max(text_width + 1, width // 15)
-                for y in (top + height // 12, top + height // 6):
-                    for x in range(width // 20, width // 2, text_step):
-                        cv2.rectangle(
-                            image,
-                            (x, y),
-                            (x + text_width, y + text_height),
-                            (20, 20, 20),
-                            -1,
-                        )
-
-                bounds = find_dialogue_panel(image)
-
-                self.assertIsNotNone(bounds)
-                assert bounds is not None
-                self.assertEqual(bounds[0], 0)
-                self.assertEqual(bounds[2], width)
-                self.assertLess(bounds[1], top)
-                self.assertGreater(bounds[3], bottom)
-
-    def test_prefers_text_dense_panel_over_taller_empty_panel(self) -> None:
-        for scale in (1, 2, 4):
-            with self.subTest(scale=scale):
-                height, width = 260 * scale, 256 * scale
-                first_top = height // 13
-                panel_height = int(height * 0.3)
-                second_top = int(height * 0.58)
-                image = np.full((height, width, 3), 20, dtype=np.uint8)
-                cv2.rectangle(
-                    image,
-                    (0, first_top),
-                    (width - 1, first_top + panel_height),
-                    (120, 120, 120),
-                    -1,
-                )
-                cv2.rectangle(
-                    image,
-                    (0, second_top),
-                    (width - 1, second_top + panel_height),
-                    (120, 120, 120),
-                    -1,
-                )
-                text_width = max(3, width // 60)
-                text_height = max(5, height // 40)
-                text_step = max(text_width + 1, width // 20)
-                for x in range(width // 25, width // 3, text_step):
-                    cv2.rectangle(
-                        image,
-                        (x, first_top + panel_height // 3),
-                        (x + text_width, first_top + panel_height // 3 + text_height),
-                        (20, 20, 20),
-                        -1,
-                    )
-                for y in (
-                    second_top + panel_height // 4,
-                    second_top + panel_height // 2,
-                ):
-                    for x in range(width // 25, int(width * 0.9), text_step):
-                        cv2.rectangle(
-                            image,
-                            (x, y),
-                            (x + text_width, y + text_height),
-                            (20, 20, 20),
-                            -1,
-                        )
-
-                bounds = find_dialogue_panel(image)
-
-                self.assertIsNotNone(bounds)
-                assert bounds is not None
-                self.assertGreater(bounds[1], height // 2)
-                self.assertLess(bounds[3], height)
-
-    def test_merges_alternate_punctuation_without_changing_word_hypotheses(self) -> None:
-        primary = [
-            [
-                [[0, 0], [20, 0], [20, 32], [0, 32]],
-                "Mother! You must have been excited'",
-                0.96,
-            ]
-        ]
-        alternate = [
-            [
-                [[0, 0], [15, 0], [15, 24], [0, 24]],
-                "Mother: You must haye been excited",
-                0.95,
-            ]
-        ]
-
-        result = _merge_punctuation_hypotheses(primary, alternate, 4, 3)
-
-        self.assertEqual(result[0][1], "Mother: You must have been excited")
-
-    def test_low_confidence_uses_enhanced_result_when_it_scores_higher(self) -> None:
-        box = [[0, 0], [20, 0], [20, 10], [0, 10]]
-        ocr = FakeOCR(
-            [
-                [[box, "unreadable", 0.6]],
-                [[box, "recognized", 0.95]],
-            ]
+    def test_preprocessed_binary_image_skips_region_cropping(self) -> None:
+        image = np.zeros((90, 300, 3), dtype=np.uint8)
+        cv2.putText(
+            image, "First", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1
         )
-        image = np.zeros((40, 60, 3), dtype=np.uint8)
-        baseline = np.zeros((20, 20, 3), dtype=np.uint8)
-        enhanced = np.ones((20, 20, 3), dtype=np.uint8)
+        cv2.putText(
+            image, "Second", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1
+        )
+        image[np.any(image > 0, axis=2)] = 255
+        recognizer = FakeRecognizer()
 
         with patch(
-            "rapid_ocr.cli._prepare_image",
-            side_effect=[
-                (baseline, 0, 0, 1),
-                (enhanced, 0, 0, 1),
-            ],
-        ) as prepare_image:
-            detections, processed = recognize_image(image, ocr)
+            "rapid_ocr.cli.find_image_region", return_value=None
+        ) as find_region:
+            detections, processed, crops = recognize_image(image, recognizer)
 
-        self.assertEqual(ocr.call_count, 2)
-        self.assertEqual(prepare_image.call_count, 2)
-        self.assertEqual(detections[0]["text"], "recognized")
-        self.assertIs(processed, enhanced)
+        find_region.assert_not_called()
+        self.assertEqual([item["text"] for item in detections], ["line 1", "line 2"])
+        self.assertEqual(processed.shape, image.shape[:2])
+        self.assertEqual(len(crops), 2)
 
-    def test_high_confidence_keeps_original_preprocessing(self) -> None:
-        box = [[0, 0], [20, 0], [20, 10], [0, 10]]
-        ocr = FakeOCR([[[box, "Mother: Hello!", 0.96]]])
-        image = np.zeros((40, 60, 3), dtype=np.uint8)
-        processed_image = np.zeros((20, 20, 3), dtype=np.uint8)
+    def test_cli_saves_indexed_line_crops(self) -> None:
+        image = np.full((100, 120, 3), 255, dtype=np.uint8)
+        cv2.putText(
+            image, "First", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1
+        )
+        cv2.putText(
+            image, "Second", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1
+        )
 
-        with patch(
-            "rapid_ocr.cli._prepare_image",
-            return_value=(processed_image, 0, 0, 1),
-        ) as prepare_image:
-            detections, processed = recognize_image(image, ocr)
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = Path(directory) / "input.png"
+            crop_dir = Path(directory) / "crops"
+            self.assertTrue(cv2.imwrite(str(input_path), image))
+            with (
+                patch("rapid_ocr.cli.create_ocr", return_value=FakeRecognizer()),
+                patch(
+                    "rapid_ocr.cli.find_image_region",
+                    return_value=(0, 0, image.shape[1], image.shape[0]),
+                ),
+            ):
+                self.assertEqual(
+                    main([str(input_path), "--save-crops", str(crop_dir)]), 0
+                )
 
-        self.assertEqual(ocr.call_count, 1)
-        self.assertEqual(prepare_image.call_count, 1)
-        self.assertEqual(detections[0]["text"], "Mother: Hello!")
-        self.assertIs(processed, processed_image)
+            first = cv2.imread(str(crop_dir / "line_1.png"))
+            second = cv2.imread(str(crop_dir / "line_2.png"))
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            self.assertLess(first.shape[0], 360)
+            self.assertLess(second.shape[0], 360)
+            self.assertEqual(first.shape[1], 480)
+            self.assertEqual(second.shape[1], 480)
+
+    def test_missing_model_is_reported_without_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            recognizer = ONNXRecognizer(Path(directory) / "missing.onnx")
+
+            with self.assertRaisesRegex(FileNotFoundError, "ONNX recognition model"):
+                recognizer.recognize_line(np.zeros((10, 10, 3), dtype=np.uint8))
+
+
+class ONNXPreprocessingTests(unittest.TestCase):
+    def test_prepares_white_text_on_black_model_input(self) -> None:
+        line = np.full((12, 80, 3), 255, dtype=np.uint8)
+        cv2.putText(
+            line, "OCR", (25, 10), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (0, 0, 0), 1
+        )
+
+        prepared = _prepare_line(line)
+
+        self.assertEqual(prepared.shape[0], 48)
+        self.assertEqual(prepared.shape[1] % 4, 0)
+        self.assertEqual(prepared.dtype, np.float32)
+        self.assertEqual(set(np.unique(prepared)), {0.0, 1.0})
+
+    def test_does_not_rescale_already_binarized_model_input(self) -> None:
+        line = np.zeros((32, 300), dtype=np.uint8)
+        cv2.putText(
+            line, "OCR", (40, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 255, 2
+        )
+
+        prepared = _prepare_line(line)
+
+        self.assertEqual(prepared.shape[0], 48)
+        self.assertLess(prepared.shape[1], 300)
+        self.assertEqual(float(prepared.min()), 0.0)
+        self.assertEqual(float(prepared.max()), 1.0)
+
+    def test_ctc_decoder_collapses_repeats_but_keeps_repeats_after_blank(self) -> None:
+        class_indices = [0, 1, 1, 0, 1, 2, 0]
+        logits = np.full((len(class_indices), 3), -5.0, dtype=np.float32)
+        logits[np.arange(len(class_indices)), class_indices] = 5.0
+
+        text, confidence = _decode_ctc(logits, ["a", "b"], blank_index=0)
+
+        self.assertEqual(text, "aab")
+        self.assertGreater(confidence, 0.99)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-# RapidOCR + ONNX Runtime
+# ONNX Runtime OCR
 
-基于 RapidOCR PP-OCRv6 和 ONNX Runtime 的图片文字识别项目，使用 Pixi 管理 Python 3.12 环境。
+使用 OpenCV 按文字行裁剪，并通过 ONNX Runtime 执行 OCR 模型；使用 Pixi 管理 Python 3.12 环境。
 
 ## 安装
 
@@ -22,14 +22,21 @@ pixi run ocr -- .\path\to\image.png
 pixi run ocr -- .\path\to\image.png --json
 ```
 
-保存实际送入 OCR 的预处理图片：
+保存二值化后的完整 bounds 区域（不是逐行模型输入）：
 
 ```powershell
-pixi run ocr -- .\path\to\image.png --save-preprocessed .\preprocessed.png
+pixi run ocr -- .\images\a.png --save-preprocessed .\preprocessed.png
 ```
 
-程序会先用边缘和亮暗像素分布定位带边框的对话框，不再先运行 OCR 找框；找不到时尝试按文字像素裁剪，最后回退到整图识别。
-平均置信度低于 0.9 时，会额外尝试放大、二值化后复识别；若标点存在歧义，还会用另一种缩放结果辅助判断。低清图片可能因此增加耗时。
+将二值化并按笔画宽度归一化后的逐行裁剪图分别保存，文件名带行号：
+
+```powershell
+pixi run ocr -- .\images\a.png --save-crops .\crops
+```
+
+程序先在原图上定位文字区域，将 bounds 顶部下移、底部上移各 1/20 区域高度，再把区域最近邻放大 4 倍。保存预处理图时保留整个 bounds 区域；识别时才按水平像素投影逐行裁剪，并按笔画宽度归一化到 4 像素后单独送入模型。模型默认路径为 `pt/ct_rec.onnx`。已二值化为黑底白字的输入保持原尺寸。
+
+预处理和 CTC 解码使用模型元数据：单通道白字黑底、内容边界外扩 18 像素、竖直居中补至 48 高、宽度补齐到 4 的倍数；小型原始截图按最近邻放大并二值化，行图批量推理。项目不使用 RapidOCR 的检测器。
 
 查看参数说明：
 
@@ -37,7 +44,7 @@ pixi run ocr -- .\path\to\image.png --save-preprocessed .\preprocessed.png
 pixi run ocr -- --help
 ```
 
-当前使用 PP-OCRv6 medium 检测与识别模型，通过 ONNX Runtime 在 CPU 上执行；首次运行会下载约 132 MB 的模型文件。
+ONNX Runtime 默认使用 CPU 执行提供程序，不依赖 PyTorch 或 RapidOCR。
 
 ## HTTP API
 
@@ -86,7 +93,7 @@ NEXTCLOUD_TALK_TOKEN=your-conversation-token
 
 容器监听 `0.0.0.0:8000`，主机端口映射后可通过 `http://127.0.0.1:8000` 访问。
 
-Docker 镜像会在构建阶段预下载 RapidOCR 模型并放入依赖层。更新源码时，容器通常只需拉取源码层，不会再次下载模型；首次拉取镜像仍会下载完整镜像和已预缓存的模型。
+导出 `pt/ct_rec.onnx` 后，容器构建需要将该模型加入镜像，或在运行时挂载到 `/app/pt/ct_rec.onnx`。
 
 GitHub Actions 会在分支推送、`v*` 标签推送或手动触发时构建并推送到 GHCR。默认分支生成 `latest` 标签，其他构建也会生成分支、版本或提交 SHA 标签。镜像地址为 `ghcr.io/<owner>/<repository>`。工作流使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需单独配置 GHCR 账号密码；如需拉取私有镜像，请在部署环境配置有权限的 GitHub Token。
 

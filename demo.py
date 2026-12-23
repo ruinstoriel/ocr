@@ -117,8 +117,14 @@ def repaire_test():
     write_path = Path("D:/python/ocr/images/preprocessed_repaired.png")
     read_image =  cv2.imread(str(path))
     kernel = np.ones((2, 2), np.uint8)
-    repaired_image = cv2.dilate(read_image, kernel, iterations=1)
-    cv2.imwrite(str(write_path), repaired_image)
+    smooth = cv2.resize(
+        read_image,
+        None,
+        fx=4,
+        fy=4,
+        interpolation=cv2.INTER_CUBIC
+        )
+    cv2.imwrite(str(write_path), smooth)
 def threshold_test():
     path = Path("D:/python/ocr/images/a.png")
     write_path = Path("D:/python/ocr/images/a_threshold.png")

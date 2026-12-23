@@ -1,1 +1,1 @@
-"""RapidOCR command-line application."""
+"""ONNX Runtime OCR command-line application."""

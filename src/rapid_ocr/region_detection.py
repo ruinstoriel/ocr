@@ -8,9 +8,9 @@ def find_dialogue_panel(image: np.ndarray) -> tuple[int, int, int, int] | None:
     height, width = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     # blurred = cv2.GaussianBlur(gray, (3, 3), 1.4)
-    kernel = np.ones((2, 2), np.uint8)
-    repaired_image = cv2.dilate(gray, kernel, iterations=2)
-    edges = cv2.Canny(repaired_image, 50, 150)
+    # kernel = np.ones((2, 2), np.uint8)
+    # repaired_image = cv2.dilate(gray, kernel, iterations=2)
+    edges = cv2.Canny(gray, 50, 150)
     lines = cv2.HoughLinesP(
         edges,
         1,
@@ -69,7 +69,6 @@ def find_dialogue_panel(image: np.ndarray) -> tuple[int, int, int, int] | None:
         candidates, key=lambda candidate: (candidate[1], candidate[0])
     )
     top = 0 if top <= 5 else top - 10
-    print(f"Dialogue panel detected at y={top} to y={bottom} (height={bottom-top})")
     return 0, top, width, min(height, bottom + 2)
 
 
