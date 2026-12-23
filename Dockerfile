@@ -7,12 +7,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pixi.toml pixi.lock ./
+COPY pt  ./pt
 RUN pixi install --locked
 
 FROM dependencies AS runtime
 
 COPY VERSION ./VERSION
 COPY src ./src
+
 
 ENV PYTHONPATH=/app/src \
     PYTHONUNBUFFERED=1
